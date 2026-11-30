@@ -1,0 +1,129 @@
+{
+  "entities": {
+    "ScamReport": {
+      "title": "ScamReport",
+      "description": "Laporan nomor rekening, dompet digital, atau nomor telepon terindikasi penipuan di Radar Komunitas.",
+      "type": "object",
+      "properties": {
+        "targetNumber": {
+          "type": "string",
+          "description": "Nomor rekening, dompet digital, atau telepon terlapor.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9+\\-\\s.@]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "description": "Jenis target yang dilaporkan.",
+          "enum": ["rekening", "ewallet", "telepon"]
+        },
+        "providerName": {
+          "type": "string",
+          "description": "Nama bank, dompet digital, atau operator/platform.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "category": {
+          "type": "string",
+          "description": "Kategori modus penipuan.",
+          "enum": [
+            "Kloning Suara AI",
+            "File APK Berbahaya",
+            "Bukti Transfer Palsu",
+            "Link Phishing",
+            "Penipuan Darurat Keluarga"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Ringkasan kronologi kejadian minimal 10 karakter.",
+          "minLength": 10,
+          "maxLength": 500
+        },
+        "confirmCount": {
+          "type": "number",
+          "description": "Jumlah konfirmasi unik per perangkat."
+        },
+        "status": {
+          "type": "string",
+          "description": "Status publikasi laporan.",
+          "enum": ["active"]
+        },
+        "reporterDeviceId": {
+          "type": "string",
+          "description": "Identitas perangkat anonim pelapor awal.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastConfirmedByDevice": {
+          "type": "string",
+          "description": "Identitas perangkat anonim yang terakhir mengonfirmasi.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan laporan oleh server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan konfirmasi terakhir oleh server."
+        }
+      },
+      "required": [
+        "targetNumber",
+        "targetType",
+        "providerName",
+        "category",
+        "description",
+        "confirmCount",
+        "status",
+        "reporterDeviceId",
+        "lastConfirmedByDevice",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReportConfirmation": {
+      "title": "ReportConfirmation",
+      "description": "Rekam jejak konfirmasi unik satu kali per perangkat untuk setiap laporan penipuan.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "description": "ID perangkat anonim yang melakukan konfirmasi.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportId": {
+          "type": "string",
+          "description": "ID dokumen laporan induk.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu konfirmasi oleh server."
+        }
+      },
+      "required": ["deviceId", "reportId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/scam_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ScamReport" },
+      "description": "Koleksi utama laporan nomor rekening, dompet digital, dan telepon terindikasi penipuan."
+    },
+    "/scam_reports/{reportId}/confirmations/{deviceId}": {
+      "schema": { "$ref": "#/entities/ReportConfirmation" },
+      "description": "Subkoleksi pengunci konfirmasi satu kali per perangkat untuk setiap laporan."
+    }
+  }
+}

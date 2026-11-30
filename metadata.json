@@ -1,0 +1,8 @@
+{
+  "name": "CekAman",
+  "description": "Anti-penipuan & verifikasi deepfake untuk keluarga: pemindai pesan dan tautan berbahaya, pemeriksa anomali media, radar komunitas real-time, serta brankas kata sandi darurat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

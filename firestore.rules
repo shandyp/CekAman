@@ -1,0 +1,144 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDeviceId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedInAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'shandya853@gmail.com';
+    }
+
+    function isValidScamReport(data) {
+      return data.keys().hasAll([
+          'targetNumber',
+          'targetType',
+          'providerName',
+          'category',
+          'description',
+          'confirmCount',
+          'status',
+          'reporterDeviceId',
+          'lastConfirmedByDevice',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'targetNumber',
+          'targetType',
+          'providerName',
+          'category',
+          'description',
+          'confirmCount',
+          'status',
+          'reporterDeviceId',
+          'lastConfirmedByDevice',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.targetNumber is string
+        && data.targetNumber.size() >= 4
+        && data.targetNumber.size() <= 64
+        && data.targetNumber.matches('^[a-zA-Z0-9+\\-\\s.@]+$')
+        && data.targetType is string
+        && data.targetType in ['rekening', 'ewallet', 'telepon']
+        && data.providerName is string
+        && data.providerName.size() >= 2
+        && data.providerName.size() <= 40
+        && data.category is string
+        && data.category in [
+          'Kloning Suara AI',
+          'File APK Berbahaya',
+          'Bukti Transfer Palsu',
+          'Link Phishing',
+          'Penipuan Darurat Keluarga'
+        ]
+        && data.description is string
+        && data.description.size() >= 10
+        && data.description.size() <= 500
+        && data.confirmCount is int
+        && data.confirmCount >= 1
+        && data.status is string
+        && data.status in ['active']
+        && isValidDeviceId(data.reporterDeviceId)
+        && isValidDeviceId(data.lastConfirmedByDevice)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConfirmation(data) {
+      return data.keys().hasAll(['deviceId', 'reportId', 'createdAt'])
+        && data.keys().hasOnly(['deviceId', 'reportId', 'createdAt'])
+        && isValidDeviceId(data.deviceId)
+        && isValidId(data.reportId)
+        && data.createdAt is timestamp;
+    }
+
+    match /scam_reports/{reportId} {
+      allow get: if isValidId(reportId) && existing().status == 'active';
+      allow list: if resource.data.status == 'active';
+
+      allow create: if isValidId(reportId)
+        && isValidScamReport(incoming())
+        && incoming().confirmCount == 1
+        && incoming().status == 'active'
+        && incoming().lastConfirmedByDevice == incoming().reporterDeviceId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/scam_reports/$(reportId)/confirmations/$(incoming().reporterDeviceId));
+
+      allow update: if isValidId(reportId)
+        && isValidScamReport(incoming())
+        && existing().status == 'active'
+        && (
+          isSignedInAdmin() || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'lastConfirmedByDevice', 'updatedAt'])
+            && incoming().confirmCount == existing().confirmCount + 1
+            && incoming().createdAt == existing().createdAt
+            && incoming().reporterDeviceId == existing().reporterDeviceId
+            && incoming().updatedAt == request.time
+            && !exists(/databases/$(database)/documents/scam_reports/$(reportId)/confirmations/$(incoming().lastConfirmedByDevice))
+            && existsAfter(/databases/$(database)/documents/scam_reports/$(reportId)/confirmations/$(incoming().lastConfirmedByDevice))
+          )
+        );
+
+      allow delete: if isSignedInAdmin();
+
+      match /confirmations/{deviceId} {
+        allow get: if isValidId(reportId) && isValidDeviceId(deviceId);
+        allow list: if false;
+        allow create: if isValidId(reportId)
+          && isValidDeviceId(deviceId)
+          && isValidConfirmation(incoming())
+          && incoming().deviceId == deviceId
+          && incoming().reportId == reportId
+          && incoming().createdAt == request.time
+          && !exists(/databases/$(database)/documents/scam_reports/$(reportId)/confirmations/$(deviceId))
+          && (
+            exists(/databases/$(database)/documents/scam_reports/$(reportId))
+            || existsAfter(/databases/$(database)/documents/scam_reports/$(reportId))
+          );
+        allow update, delete: if false;
+      }
+    }
+  }
+}
