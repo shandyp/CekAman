@@ -49,6 +49,7 @@ export const PerisaiApp: React.FC = () => {
   const [authInitialized, setAuthInitialized] = useState(false);
   const [needsAuth, setNeedsAuth] = useState(true);
   const [user, setUser] = useState<AppAuthUser | null>(null);
+  const [hasGmailToken, setHasGmailToken] = useState(false);
   const [reauthEmail, setReauthEmail] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -69,14 +70,16 @@ export const PerisaiApp: React.FC = () => {
     testConnection();
 
     const unsubscribeAuth = initAuth(
-      (authedUser) => {
+      (authedUser, token) => {
         setUser(authedUser);
+        setHasGmailToken(Boolean(token));
         setReauthEmail(null);
         setNeedsAuth(false);
         setAuthInitialized(true);
       },
       (existingUser) => {
         setUser(existingUser);
+        setHasGmailToken(false);
         setReauthEmail(existingUser?.email || null);
         setNeedsAuth(true);
         setAuthInitialized(true);
@@ -95,6 +98,7 @@ export const PerisaiApp: React.FC = () => {
     try {
       const result = await googleSignIn();
       setUser(result.user);
+      setHasGmailToken(Boolean(result.accessToken));
       setReauthEmail(null);
       setNeedsAuth(false);
       setAuthInitialized(true);
@@ -112,6 +116,7 @@ export const PerisaiApp: React.FC = () => {
   const handleLogout = async () => {
     await logout();
     setUser(null);
+    setHasGmailToken(false);
     setReauthEmail(null);
     setNeedsAuth(true);
     setEmailModalOpen(false);
@@ -207,7 +212,8 @@ export const PerisaiApp: React.FC = () => {
         <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pb-6 border-b border-slate-200">
           <div className="space-y-2 max-w-2xl">
             <p className={`font-semibold text-teal-800 ${elderMode ? 'text-base' : 'text-xs'}`}>
-              Terhubung ke Gmail: <span className="font-mono">{connectedEmail}</span> · Privasi Lokal Perangkat
+              Akun terhubung: <span className="font-mono">{connectedEmail}</span> ·{' '}
+              {hasGmailToken ? 'Izin Gmail Aktif' : 'Privasi Lokal Perangkat'}
             </p>
             <h1
               className={`font-bold tracking-tight text-slate-900 text-balance leading-tight ${
@@ -328,6 +334,7 @@ export const PerisaiApp: React.FC = () => {
         payload={emailPayload}
         elderMode={elderMode}
         onTokenRefreshed={(_newToken, email) => {
+          setHasGmailToken(true);
           setNeedsAuth(false);
           setReauthEmail(null);
           if (user && !user.email && email) {

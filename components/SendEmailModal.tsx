@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, Mail, Send, X } from 'lucide-react';
-import { getAccessToken, googleSignIn } from '@/lib/firebase';
+import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, Mail, Send, X } from 'lucide-react';
+import { authorizeGmailSend, getAccessToken } from '@/lib/firebase';
 
 export interface EmailReportPayload {
   subject: string;
@@ -22,6 +22,28 @@ interface SendEmailModalProps {
   onTokenRefreshed?: (newToken: string, email: string) => void;
 }
 
+function buildPlainEmailBody(payload: EmailReportPayload, recipient: string): string {
+  const findingsBlock =
+    payload.findings.length > 0
+      ? payload.findings.map((item, i) => `${i + 1}. ${item}`).join('\n')
+      : 'Tidak ada anomali tambahan yang tercatat.';
+
+  return [
+    'CEKAMAN — LAPORAN HASIL PEMERIKSAAN KEAMANAN KELUARGA',
+    `Status Risiko  : ${payload.riskLabel}`,
+    `Email Tujuan   : ${recipient}`,
+    '',
+    'Ringkasan Pemeriksaan:',
+    payload.summary,
+    '',
+    'Rincian Temuan:',
+    findingsBlock,
+    '',
+    'Langkah Verifikasi Keluarga:',
+    payload.recommendation,
+  ].join('\n');
+}
+
 export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   isOpen,
   onClose,
@@ -34,52 +56,69 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [needsReauth, setNeedsReauth] = useState(false);
   const [sentTo, setSentTo] = useState('');
+  const [copied, setCopied] = useState(false);
 
   if (!isOpen || !payload) return null;
+
+  const hasToken = Boolean(getAccessToken());
+  const plainReportText = buildPlainEmailBody(payload, connectedEmail);
+  const mailtoHref = `mailto:${encodeURIComponent(connectedEmail)}?subject=${encodeURIComponent(
+    payload.subject
+  )}&body=${encodeURIComponent(plainReportText)}`;
+
+  const sendWithToken = async (token: string) => {
+    const res = await fetch('/api/send-report', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        recipientEmail: connectedEmail,
+        ...payload,
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      sentTo?: string;
+      error?: string;
+      code?: string;
+    };
+
+    if (!res.ok) {
+      if (res.status === 401 || data.code === 'TOKEN_INVALID') {
+        setNeedsReauth(true);
+      }
+      setErrorMsg(data.error || 'Gagal mengirim email hasil pemeriksaan.');
+      return;
+    }
+
+    setSentTo(data.sentTo || connectedEmail);
+  };
 
   const handleConfirmSend = async () => {
     setErrorMsg('');
     setNeedsReauth(false);
-    let token = getAccessToken();
-
-    if (!token) {
-      setNeedsReauth(true);
-      setErrorMsg('Sesi otorisasi Gmail perlu diperbarui sebelum mengirim email.');
-      return;
-    }
-
     setSending(true);
+
     try {
-      const res = await fetch('/api/send-report', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          recipientEmail: connectedEmail,
-          ...payload,
-        }),
-      });
+      let token = getAccessToken();
 
-      const data = (await res.json().catch(() => ({}))) as {
-        success?: boolean;
-        sentTo?: string;
-        error?: string;
-        code?: string;
-      };
-
-      if (!res.ok) {
-        if (res.status === 401 || data.code === 'TOKEN_INVALID') {
-          setNeedsReauth(true);
-        }
-        setErrorMsg(data.error || 'Gagal mengirim email hasil pemeriksaan.');
-        return;
+      if (!token) {
+        const authRes = await authorizeGmailSend(connectedEmail);
+        token = authRes.accessToken;
+        onTokenRefreshed?.(token, authRes.user.email || connectedEmail);
       }
 
-      setSentTo(data.sentTo || connectedEmail);
-    } catch {
-      setErrorMsg('Koneksi terganggu saat mengirim email. Silakan coba lagi.');
+      await sendWithToken(token);
+    } catch (err) {
+      setNeedsReauth(true);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Izin pengiriman via Gmail belum tersedia. Anda tetap dapat mengirim lewat aplikasi email perangkat di bawah.'
+      );
     } finally {
       setSending(false);
     }
@@ -87,14 +126,28 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
 
   const handleReauthAndSend = async () => {
     setErrorMsg('');
+    setSending(true);
     try {
-      const res = await googleSignIn();
+      const res = await authorizeGmailSend(connectedEmail);
       onTokenRefreshed?.(res.accessToken, res.user.email || connectedEmail);
       setNeedsReauth(false);
+      await sendWithToken(res.accessToken);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal menyambungkan ulang akun Google.'
+        err instanceof Error ? err.message : 'Gagal menyambungkan ulang izin Gmail.'
       );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleCopyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(`${payload.subject}\n\n${plainReportText}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setErrorMsg('Gagal menyalin laporan ke papan klip.');
     }
   };
 
@@ -103,6 +156,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
     setErrorMsg('');
     setNeedsReauth(false);
     setSentTo('');
+    setCopied(false);
     onClose();
   };
 
@@ -113,7 +167,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
       aria-labelledby="send-email-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-6 space-y-5">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-6 space-y-5 max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Mail className="w-5 h-5 text-teal-800 shrink-0" />
@@ -162,7 +216,9 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
         ) : (
           <div className="space-y-4">
             <p className={`text-slate-600 leading-relaxed ${elderMode ? 'text-base' : 'text-sm'}`}>
-              CekAman akan mengirimkan ringkasan hasil pemeriksaan berikut melalui akun Gmail Anda ke alamat email yang terhubung.
+              {hasToken
+                ? 'CekAman akan mengirimkan ringkasan hasil pemeriksaan berikut melalui akun Gmail Anda ke alamat email yang terhubung.'
+                : 'Klik tombol konfirmasi di bawah untuk menyetujui izin pengiriman Gmail dan mengirim ringkasan pemeriksaan ke alamat email Anda.'}
             </p>
 
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-sm">
@@ -189,7 +245,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
             {errorMsg && (
               <div
                 role="alert"
-                className="rounded-xl bg-red-50 border border-red-300 p-3.5 space-y-2 text-red-950"
+                className="rounded-xl bg-red-50 border border-red-300 p-3.5 space-y-2.5 text-red-950"
               >
                 <div className="flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
@@ -198,14 +254,38 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
                 {needsReauth && (
                   <button
                     type="button"
+                    disabled={sending}
                     onClick={handleReauthAndSend}
-                    className="inline-flex items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex items-center justify-center min-h-[40px] px-3.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                   >
-                    Sambungkan Ulang Google
+                    Coba Sambungkan Ulang Izin Gmail
                   </button>
                 )}
               </div>
             )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+              <a
+                href={mailtoHref}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>Kirim via Aplikasi Email</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={handleCopyReport}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{copied ? 'Laporan Tersalin' : 'Salin Laporan'}</span>
+              </button>
+            </div>
 
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 pt-1">
               <button
@@ -227,7 +307,13 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
                 }`}
               >
                 <Send className="w-4 h-4 shrink-0" />
-                <span>{sending ? 'Mengirim Email...' : 'Konfirmasi & Kirim Email'}</span>
+                <span>
+                  {sending
+                    ? 'Mengirim Email...'
+                    : hasToken
+                      ? 'Konfirmasi & Kirim Email'
+                      : 'Izinkan Gmail & Kirim'}
+                </span>
               </button>
             </div>
           </div>

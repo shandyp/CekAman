@@ -56,11 +56,16 @@ declare global {
   }
 }
 
-const googleProvider = new GoogleAuthProvider();
+const basicGoogleProvider = new GoogleAuthProvider();
+basicGoogleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
+
+const gmailGoogleProvider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
-  googleProvider.addScope(scope);
+  gmailGoogleProvider.addScope(scope);
 }
-googleProvider.setCustomParameters({
+gmailGoogleProvider.setCustomParameters({
   prompt: 'select_account',
 });
 
@@ -147,7 +152,33 @@ async function checkDomainAuthorizationAndPreloadGis(): Promise<void> {
   }
 }
 
-async function signInWithGIS(): Promise<{ user: AppAuthUser; accessToken: string }> {
+function formatGoogleAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const message = err instanceof Error ? err.message : String(err);
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Jendela masuk Google ditutup sebelum proses selesai.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Jendela masuk Google diblokir oleh peramban. Izinkan pop-up lalu coba lagi.';
+  }
+  if (
+    message.includes('access_denied') ||
+    code === 'auth/operation-not-allowed' ||
+    message.includes('403')
+  ) {
+    return 'Akses Google OAuth ditolak (403: access_denied). Jika Anda bukan pemilik aplikasi, pastikan status OAuth Consent Screen di Google Cloud Console sudah diubah dari "Testing" ke "In Production" agar pengguna umum dapat mendaftar.';
+  }
+  return message || 'Gagal masuk dengan Google. Silakan coba lagi.';
+}
+
+async function signInWithGIS(
+  requestGmailScope: boolean,
+  loginHint?: string | null
+): Promise<{ user: AppAuthUser; accessToken: string | null }> {
   if (!oAuthClientId) {
     throw new Error(
       `Domain "${window.location.hostname}" belum diotorisasi di Firebase Authentication. Tambahkan domain ini pada Authorized Domains di Firebase Console.`
@@ -162,18 +193,28 @@ async function signInWithGIS(): Promise<{ user: AppAuthUser; accessToken: string
     throw new Error('Layanan otentikasi Google belum siap. Muat ulang halaman lalu coba lagi.');
   }
 
+  const scopesToRequest = requestGmailScope
+    ? [...SCOPES, 'openid', 'email', 'profile'].join(' ')
+    : 'openid email profile';
+
   const accessToken = await new Promise<string>((resolve, reject) => {
     const tokenClient = oauth2.initTokenClient({
       client_id: oAuthClientId,
-      scope: [...SCOPES, 'openid', 'email', 'profile'].join(' '),
-      prompt: 'select_account',
+      scope: scopesToRequest,
+      prompt: loginHint ? '' : 'select_account',
       callback: (response: GisTokenResponse) => {
         if (response.error || !response.access_token) {
+          const desc = response.error_description || response.error || '';
+          if (desc.includes('access_denied')) {
+            reject(
+              new Error(
+                'Akses Google OAuth ditolak (403: access_denied). Pastikan OAuth Consent Screen di Google Cloud Console berstatus "In Production" untuk pengguna umum.'
+              )
+            );
+            return;
+          }
           reject(
-            new Error(
-              response.error_description ||
-                'Izin masuk Google tidak disetujui atau dibatalkan.'
-            )
+            new Error(desc || 'Izin masuk Google tidak disetujui atau dibatalkan.')
           );
           return;
         }
@@ -201,7 +242,7 @@ async function signInWithGIS(): Promise<{ user: AppAuthUser; accessToken: string
       },
     });
 
-    tokenClient.requestAccessToken({ prompt: 'select_account' });
+    tokenClient.requestAccessToken({ prompt: loginHint ? '' : 'select_account' });
   });
 
   const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -226,38 +267,38 @@ async function signInWithGIS(): Promise<{ user: AppAuthUser; accessToken: string
     photoURL: info.picture || null,
   };
 
-  cachedAccessToken = accessToken;
   cachedGisUser = gisUser;
+  if (requestGmailScope) {
+    cachedAccessToken = accessToken;
+  }
 
   // Best-effort Firebase Auth session sync without blocking login
   try {
     await signInWithCredential(auth, GoogleAuthProvider.credential(null, accessToken));
   } catch {
-    // Non-blocking: GIS OAuth session + cachedAccessToken remain valid for Gmail sending
+    // Non-blocking: GIS session remains active
   }
 
-  return { user: gisUser, accessToken };
+  return {
+    user: gisUser,
+    accessToken: requestGmailScope ? accessToken : cachedAccessToken,
+  };
 }
 
 export const initAuth = (
-  onAuthSuccess?: (user: AppAuthUser, token: string) => void,
+  onAuthSuccess?: (user: AppAuthUser, token: string | null) => void,
   onAuthFailure?: (user: AppAuthUser | null) => void
 ) => {
   void checkDomainAuthorizationAndPreloadGis();
 
   return onAuthStateChanged(auth, (user: User | null) => {
-    if (cachedGisUser && cachedAccessToken) {
+    if (cachedGisUser) {
       onAuthSuccess?.(cachedGisUser, cachedAccessToken);
       return;
     }
 
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.(user);
-      }
+      onAuthSuccess?.(user, cachedAccessToken);
     } else if (!isSigningIn) {
       cachedAccessToken = null;
       onAuthFailure?.(null);
@@ -265,20 +306,73 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: AppAuthUser; accessToken: string }> => {
+export const googleSignIn = async (): Promise<{
+  user: AppAuthUser;
+  accessToken: string | null;
+}> => {
   try {
     isSigningIn = true;
 
     if (preferGisFallback && oAuthClientId) {
-      return await signInWithGIS();
+      return await signInWithGIS(false);
     }
 
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, basicGoogleProvider);
+      cachedGisUser = null;
+      return { user: result.user, accessToken: cachedAccessToken };
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const message = err instanceof Error ? err.message : String(err);
+
+      if (
+        code === 'auth/unauthorized-domain' ||
+        message.includes('auth/unauthorized-domain')
+      ) {
+        preferGisFallback = true;
+        if (oAuthClientId) {
+          return await signInWithGIS(false);
+        }
+        throw new Error(
+          `Domain "${window.location.hostname}" belum terdaftar di Firebase Authorized Domains.`
+        );
+      }
+
+      throw new Error(formatGoogleAuthError(err));
+    }
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const authorizeGmailSend = async (
+  loginHint?: string | null
+): Promise<{ user: AppAuthUser; accessToken: string }> => {
+  try {
+    isSigningIn = true;
+
+    if (preferGisFallback && oAuthClientId) {
+      const gisRes = await signInWithGIS(true, loginHint);
+      if (!gisRes.accessToken) {
+        throw new Error('Izin pengiriman email Gmail tidak diterima.');
+      }
+      return { user: gisRes.user, accessToken: gisRes.accessToken };
+    }
+
+    gmailGoogleProvider.setCustomParameters({
+      prompt: 'consent',
+      ...(loginHint ? { login_hint: loginHint } : {}),
+    });
+
+    try {
+      const result = await signInWithPopup(auth, gmailGoogleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (!credential?.accessToken) {
         throw new Error(
-          'Token akses Gmail tidak diterima. Pastikan Anda menyetujui izin pengiriman email saat masuk dengan Google.'
+          'Izin pengiriman email Gmail tidak disetujui. Anda tetap dapat mengirim laporan lewat aplikasi email perangkat.'
         );
       }
       cachedAccessToken = credential.accessToken;
@@ -297,14 +391,15 @@ export const googleSignIn = async (): Promise<{ user: AppAuthUser; accessToken: 
       ) {
         preferGisFallback = true;
         if (oAuthClientId) {
-          return await signInWithGIS();
+          const gisRes = await signInWithGIS(true, loginHint);
+          if (!gisRes.accessToken) {
+            throw new Error('Izin pengiriman email Gmail tidak diterima.');
+          }
+          return { user: gisRes.user, accessToken: gisRes.accessToken };
         }
-        throw new Error(
-          `Domain "${window.location.hostname}" belum terdaftar di Firebase Authorized Domains.`
-        );
       }
 
-      throw err;
+      throw new Error(formatGoogleAuthError(err));
     }
   } finally {
     isSigningIn = false;
